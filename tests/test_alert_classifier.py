@@ -114,6 +114,26 @@ class AlertClassifierTests(unittest.TestCase):
         self.assertEqual(res_gorcom.kind, AlertKind.UAV_IMMEDIATE_ALERT)
         self.assertEqual(res_gorcom.locations, ("Бобровский район", "Бутурлиновский район"))
 
+        gusev_direct = _tg_msg(
+            "Внимание! Бобровский и Бутурлиновский районы — тревога в связи с угрозой "
+            "непосредственного удара БПЛА. Работают системы оповещения."
+        )
+        res_gusev_direct = classify_message(gusev_direct)
+        self.assertIsNotNone(res_gusev_direct)
+        assert res_gusev_direct is not None
+        self.assertEqual(res_gusev_direct.kind, AlertKind.UAV_IMMEDIATE_ALERT)
+        self.assertEqual(res_gusev_direct.locations, ("Бобровский район", "Бутурлиновский район"))
+
+        gusev_partial_clear_danger = _tg_msg(
+            "Отмена непосредственной опасности атаки БПЛА во всех муниципалитетах Воронежской области!\n"
+            "Режим опасности атаки БПЛА сохраняется на всей территории региона!"
+        )
+        res_gusev_part = classify_message(gusev_partial_clear_danger)
+        self.assertIsNotNone(res_gusev_part)
+        assert res_gusev_part is not None
+        self.assertEqual(res_gusev_part.kind, AlertKind.UAV_IMMEDIATE_CLEAR)
+        self.assertTrue(res_gusev_part.uav_general_remains)
+
         city_alert = _tg_msg(
             "Внимание! В Воронеже объявлена непосредственная угроза удара БПЛА. Включены системы оповещения."
         )
@@ -153,6 +173,25 @@ class AlertClassifierTests(unittest.TestCase):
         self.assertIsNotNone(res_clear)
         assert res_clear is not None
         self.assertEqual(res_clear.kind, AlertKind.UAV_CLEAR)
+
+        # Заголовок про заявление об отмене с «в регионе» между «отмене» и «режима» не должен стать тревогой
+        gorcom_clear_delayed = _rss_msg(
+            "Заявление после ночной атаки БПЛА 28 ноября сделал губернатор Воронежской области",
+            "В субботу, 28 ноября, в 7:52 утра губернатор Александр Гусев заявил об отмене "
+            "в регионе режима опасности атаки БПЛА.",
+        )
+        res_delayed_clear = classify_message(gorcom_clear_delayed)
+        self.assertIsNotNone(res_delayed_clear)
+        assert res_delayed_clear is not None
+        self.assertEqual(res_delayed_clear.kind, AlertKind.UAV_CLEAR)
+
+        # Побочные новости «во время ракетной опасности» не должны срабатывать как ракетная тревога
+        fireworks = _rss_msg(
+            "Воронежцы запустили салют во время ракетной опасности",
+            "Яркие вспышки заметили жители Советского района.",
+            source_id="tvgubernia",
+        )
+        self.assertIsNone(classify_message(fireworks))
 
         # Работа систем оповещения при атаке БПЛА -> непосредственная угроза
         tv_alert = _rss_msg(

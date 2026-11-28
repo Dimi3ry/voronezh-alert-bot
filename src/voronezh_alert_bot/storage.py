@@ -304,9 +304,19 @@ class AlertStorage:
 
         # 3. Для общеобластных/городских тревог (UAV/Missile/Aviation):
         #    повторное введение того же режима, пока он уже активен, подавляется.
+        #    Исключение: если сам официальный канал повторно объявил тревогу спустя > 90 мин
+        #    (на случай если промежуточный отбой не дошёл до источников).
         if kind in {AlertKind.UAV_ALERT, AlertKind.MISSILE_ALERT, AlertKind.AVIATION_ALERT}:
             if self.is_family_active(family, state_ttl_hours=state_ttl_hours, now=ref_now):
-                return True
+                if not message.official:
+                    return True
+                if self.has_recent_event(
+                    kind,
+                    location_key=None,
+                    within_minutes=max(dedup_cooldown_minutes, 90),
+                    now=ref_now,
+                ):
+                    return True
 
         # 4. Для отбоя общеобластных режимов подавляем повтор в окне охлаждения вне зависимости от location_key
         if kind in {AlertKind.UAV_CLEAR, AlertKind.MISSILE_CLEAR, AlertKind.AVIATION_CLEAR}:

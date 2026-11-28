@@ -55,6 +55,17 @@ class AlertStorageTests(unittest.TestCase):
             self.storage.should_suppress_duplicate(m2, alert, now=t0 + timedelta(minutes=2))
         )
 
+        # Если официальный источник объявил новую тревогу спустя > 90 минут (при пропуске отбоя), она не блокируется
+        m_new_wave = _make_msg("gusev_36", "2b", official=True, published_at=t0 + timedelta(hours=2))
+        self.assertFalse(
+            self.storage.should_suppress_duplicate(m_new_wave, alert, now=t0 + timedelta(hours=2))
+        )
+        # А СМИ по-прежнему подавляется, пока режим активен
+        m_media_late = _make_msg("gorcom36", "2c", official=False, published_at=t0 + timedelta(hours=2))
+        self.assertTrue(
+            self.storage.should_suppress_duplicate(m_media_late, alert, now=t0 + timedelta(hours=2))
+        )
+
         # Отбой снимает активность
         clear_alert = ClassifiedAlert(
             kind=AlertKind.UAV_CLEAR,
