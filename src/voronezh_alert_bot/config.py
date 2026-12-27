@@ -130,7 +130,7 @@ class AlertSettings:
     telegram_bot_token: str
     telegram_channel_id: str
     geo_scope: str = "region"
-    max_item_age_minutes: int = 120
+    max_item_age_minutes: int = 15
     dedup_cooldown_minutes: int = 45
     media_fallback_cooldown_minutes: int = 20
     state_ttl_hours: int = 12
@@ -140,7 +140,7 @@ class AlertSettings:
     include_safety_memo: bool = True
     include_summary: bool = True
     include_source: bool = False
-    include_time: bool = False
+    include_time: bool = True
     disable_notification: bool = False
     disable_clear_notification: bool = False
     timezone: str = "Europe/Moscow"
@@ -207,7 +207,7 @@ def load_alert_settings(
         telegram_bot_token=token,
         telegram_channel_id=channel_id,
         geo_scope=geo_scope,
-        max_item_age_minutes=max(5, int(os.environ.get("ALERT_MAX_ITEM_AGE_MINUTES", "120"))),
+        max_item_age_minutes=max(5, int(os.environ.get("ALERT_MAX_ITEM_AGE_MINUTES", "15"))),
         dedup_cooldown_minutes=max(5, int(os.environ.get("ALERT_DEDUP_COOLDOWN_MINUTES", "45"))),
         media_fallback_cooldown_minutes=max(
             1, int(os.environ.get("ALERT_MEDIA_FALLBACK_COOLDOWN_MINUTES", "20"))
@@ -219,7 +219,7 @@ def load_alert_settings(
         include_safety_memo=_parse_bool(os.environ.get("ALERT_INCLUDE_SAFETY_MEMO"), True),
         include_summary=_parse_bool(include_summary_raw, True),
         include_source=_parse_bool(include_source_raw, False),
-        include_time=_parse_bool(include_time_raw, False),
+        include_time=_parse_bool(include_time_raw, True),
         disable_notification=_parse_bool(os.environ.get("ALERT_DISABLE_NOTIFICATION"), False),
         disable_clear_notification=_parse_bool(
             os.environ.get("ALERT_DISABLE_CLEAR_NOTIFICATION"), False

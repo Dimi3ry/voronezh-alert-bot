@@ -69,20 +69,22 @@ class VoronezhAlertBot:
             for chosen in accepted:
                 if chosen.alert.kind != cand.alert.kind:
                     continue
-                same_loc = chosen.alert.location_key == cand.alert.location_key
-                both_recent = True
-                if cand_dt is not None and chosen.message.published_at is not None:
-                    both_recent = abs(cand_dt - chosen.message.published_at) <= window
-                if not both_recent:
-                    continue
-                is_region_family = cand.alert.kind not in {
-                    cand.alert.kind.UAV_IMMEDIATE_ALERT,
-                    cand.alert.kind.UAV_IMMEDIATE_CLEAR,
-                }
+                chosen_dt = chosen.message.published_at
+                if cand_dt is not None and chosen_dt is not None:
+                    if abs(cand_dt - chosen_dt) > window:
+                        continue
+                    low, high = sorted((cand_dt, chosen_dt))
+                    # Между ними был отбой (или новая тревога) — это разные события
+                    if any(
+                        o.alert.kind.threat_family == cand.alert.kind.threat_family
+                        and o.alert.kind.is_clear != cand.alert.kind.is_clear
+                        and o.message.published_at is not None
+                        and low < o.message.published_at < high
+                        for o in candidates_chronological
+                    ):
+                        continue
                 vague_media = not cand.message.official and cand.alert.location_key == "region"
-                if same_loc or is_region_family or vague_media or (
-                    chosen.message.official and not cand.message.official
-                ):
+                if chosen.alert.location_key in {cand.alert.location_key, "region"} or vague_media:
                     is_dup = True
                     break
 
@@ -189,13 +191,14 @@ class VoronezhAlertBot:
                 for cand in to_seed:
                     self.storage.record_message(cand.message, alert=cand.alert, posted=False)
         else:
-            to_process = deduped_candidates[: self.settings.max_posts_per_cycle]
-            overflow = deduped_candidates[self.settings.max_posts_per_cycle:]
-            if overflow:
-                report.seeded_skipped += len(overflow)
-                if not dry_run:
-                    for cand in overflow:
-                        self.storage.record_message(cand.message, alert=cand.alert, posted=False)
+            # Тревоги и отбои отправляются все; лимит действует только на сводки
+            summaries = [c for c in deduped_candidates if c.alert.kind.is_summary]
+            overflow = summaries[self.settings.max_posts_per_cycle:]
+            to_process = [c for c in deduped_candidates if c not in overflow]
+            report.seeded_skipped += len(overflow)
+            if not dry_run:
+                for cand in overflow:
+                    self.storage.record_message(cand.message, alert=cand.alert, posted=False)
 
         sent_any = False
         for cand in to_process:

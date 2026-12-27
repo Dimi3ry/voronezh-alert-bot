@@ -167,6 +167,7 @@ class AlertBotWorkflowTests(unittest.TestCase):
             telegram_bot_token="123:TEST",
             telegram_channel_id="@vrn_alerts",
             geo_scope="city",
+            max_item_age_minutes=120,
             initial_post_limit=5,
             post_delay_seconds=0.0,
             db_path=self.db_path,

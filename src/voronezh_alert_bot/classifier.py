@@ -29,16 +29,35 @@ _DRILL_OR_NON_AIR_RE = re.compile(
     r"\bучени(?:я|й|ях)\b|учебн\w*\s+тревог|условн\w*\s+пожар|"
     r"проверк\w*\s+(?:систем\w*|готовност\w*)\s+оповещ|"
     r"планов\w*\s+проверк\w*\s+(?:систем|сирен)|"
-    r"тестов\w*\s+запуск\w*\s+сирен|тренировк\w*|"
+    r"тестов\w*\s+запуск\w*\s+сирен|(?<!не )(?<!не - )тренировк\w*|"
     r"выход\w*\s+на\s+лед|гололед|погодн\w*\s+опасност|пожарн\w*\s+опасност|"
     r"желт\w*\s+уров\w*\s+(?:погод|опасност)|оранжев\w*\s+уров\w*\s+(?:погод|опасност)|"
     r"атак\w*\s+мошенник|кибератак|хакерск\w*\s+атак|информационн\w*\s+атак|"
-    r"во\s+время\s+(?:ракетн\w*|авиационн\w*|беспилотн\w*)?\s*опасност|"
-    r"после\s+(?:отбоя\s+)?(?:ракетн\w*|авиационн\w*)?\s*опасност|"
     r"\bсалют\w*|\bфейерверк\w*|\bпетард\w*"
     r")",
     re.IGNORECASE,
 )
+
+# Обстоятельства («во время опасности», «после отбоя») не объявляют и не отменяют режим
+_CONTEXT_PHRASE_RE = re.compile(
+    r"\b(?:во\s+время|после|до)\s+(?:сигнала\s+)?"
+    r"(?:отбоя(?:\s+(?:(?:ракетн|авиационн)\w*\s+)?опасност\w*(?:\s+атаки\s+бпла)?)?"
+    r"|(?:(?:ракетн|авиационн|беспилотн)\w*\s+)?опасност\w*(?:\s+атаки\s+бпла)?)"
+)
+_CLEAR_WORD_RE = re.compile(r"отбо|отмен|снят")
+_NOT_CLEARED_RE = re.compile(
+    r"\bне\s+(?:был|объявл|поступ|дан|отмен|снят|звуч)\w*|\bотбо\w*\s+(?:пока\s+)?(?:не|нет)\b|"
+    r"\b(?:жд|дожд|ожида)\w*\s+(?:сигнала\s+)?отбо|\bоб\s+отбое"
+)
+
+
+def _strip_non_declarations(folded: str) -> str:
+    """Убирает фразы и части предложений, которые лишь упоминают отбой или опасность."""
+    parts = re.split(r"([.!?;,\n])", _CONTEXT_PHRASE_RE.sub(" ", folded))
+    return "".join(
+        " " if _CLEAR_WORD_RE.search(p) and _NOT_CLEARED_RE.search(p) else p for p in parts
+    )
+
 
 # Признаки обзорных/итоговых новостей (не являются текущим введением или отменой режима)
 _RETROSPECTIVE_RE = re.compile(
@@ -394,29 +413,31 @@ def classify_message(
     kind: AlertKind | None = None
     uav_general_remains = bool(_UAV_GENERAL_REMAINS_RE.search(folded))
 
-    if _matches_any(folded, _PATTERNS_MISSILE_CLEAR):
+    declared = _strip_non_declarations(folded)
+
+    if _matches_any(declared, _PATTERNS_MISSILE_CLEAR):
         kind = AlertKind.MISSILE_CLEAR
-    elif _matches_any(folded, _PATTERNS_MISSILE_ALERT):
-        if _PURE_REMINDER_RE.search(folded) and "объявлен" not in folded and "введен" not in folded:
+    elif _matches_any(declared, _PATTERNS_MISSILE_ALERT):
+        if _PURE_REMINDER_RE.search(declared) and "объявлен" not in declared and "введен" not in declared:
             return None
-        if not message.official and not _MISSILE_OR_AVIATION_ACTIVE_SIGNAL_RE.search(folded):
+        if not message.official and not _MISSILE_OR_AVIATION_ACTIVE_SIGNAL_RE.search(declared):
             return None
         kind = AlertKind.MISSILE_ALERT
-    elif _matches_any(folded, _PATTERNS_AVIATION_CLEAR):
+    elif _matches_any(declared, _PATTERNS_AVIATION_CLEAR):
         kind = AlertKind.AVIATION_CLEAR
-    elif _matches_any(folded, _PATTERNS_AVIATION_ALERT):
-        if not message.official and not _MISSILE_OR_AVIATION_ACTIVE_SIGNAL_RE.search(folded):
+    elif _matches_any(declared, _PATTERNS_AVIATION_ALERT):
+        if not message.official and not _MISSILE_OR_AVIATION_ACTIVE_SIGNAL_RE.search(declared):
             return None
         kind = AlertKind.AVIATION_ALERT
-    elif _matches_any(folded, _PATTERNS_UAV_IMMEDIATE_CLEAR):
+    elif _matches_any(declared, _PATTERNS_UAV_IMMEDIATE_CLEAR):
         kind = AlertKind.UAV_IMMEDIATE_CLEAR
-    elif _matches_any(folded, _PATTERNS_UAV_CLEAR):
+    elif _matches_any(declared, _PATTERNS_UAV_CLEAR):
         kind = AlertKind.UAV_CLEAR
-    elif _matches_any(folded, _PATTERNS_UAV_IMMEDIATE_ALERT):
+    elif _matches_any(declared, _PATTERNS_UAV_IMMEDIATE_ALERT):
         kind = AlertKind.UAV_IMMEDIATE_ALERT
-    elif _matches_any(folded, _PATTERNS_UAV_ALERT):
+    elif _matches_any(declared, _PATTERNS_UAV_ALERT):
         # Чистое напоминание без нового объявления и без указания об атаке/подлёте отбрасываем
-        if _PURE_REMINDER_RE.search(folded) and "объявлен" not in folded and "введен" not in folded:
+        if _PURE_REMINDER_RE.search(declared) and "объявлен" not in declared and "введен" not in declared:
             return None
         kind = AlertKind.UAV_ALERT
 

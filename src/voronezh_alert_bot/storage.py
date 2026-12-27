@@ -66,6 +66,14 @@ class AlertStorage:
                 CREATE INDEX IF NOT EXISTS idx_recent_events_lookup
                     ON recent_alert_events(alert_kind, posted_at);
 
+                CREATE TABLE IF NOT EXISTS active_threats (
+                    family TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    since TEXT NOT NULL,
+                    posted_at TEXT NOT NULL,
+                    PRIMARY KEY (family, location)
+                );
+
                 CREATE TABLE IF NOT EXISTS bot_state (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -283,63 +291,73 @@ class AlertStorage:
         ref_now = now or datetime.now(timezone.utc)
         kind = alert.kind
         family = kind.threat_family
+        event_at = message.published_at or ref_now
+        slugs = set(alert.location_key.split("|"))
 
-        # 1. Точный повтор того же типа и территории в окне охлаждения
-        if self.has_recent_event(
-            kind,
-            location_key=alert.location_key,
-            within_minutes=dedup_cooldown_minutes,
-            now=ref_now,
-        ):
-            return True
+        if kind.is_summary:
+            return self.has_recent_event(
+                kind, within_minutes=max(dedup_cooldown_minutes, 120), now=ref_now
+            )
 
-        # 2. Неофициальное СМИ не должно дублировать недавно опубликованный тот же тип события
-        if not message.official and self.has_recent_event(
-            kind,
-            location_key=None,
-            within_minutes=media_fallback_cooldown_minutes,
-            now=ref_now,
-        ):
-            return True
+        active = self._active_locations(family, ref_now - timedelta(hours=state_ttl_hours))
 
-        # 3. Для общеобластных/городских тревог (UAV/Missile/Aviation):
-        #    повторное введение того же режима, пока он уже активен, подавляется.
-        #    Исключение: если сам официальный канал повторно объявил тревогу спустя > 90 мин
-        #    (на случай если промежуточный отбой не дошёл до источников).
-        if kind in {AlertKind.UAV_ALERT, AlertKind.MISSILE_ALERT, AlertKind.AVIATION_ALERT}:
-            if self.is_family_active(family, state_ttl_hours=state_ttl_hours, now=ref_now):
-                if not message.official:
-                    return True
-                if self.has_recent_event(
-                    kind,
-                    location_key=None,
-                    within_minutes=max(dedup_cooldown_minutes, 90),
-                    now=ref_now,
-                ):
-                    return True
-
-        # 4. Для отбоя общеобластных режимов подавляем повтор в окне охлаждения вне зависимости от location_key
-        if kind in {AlertKind.UAV_CLEAR, AlertKind.MISSILE_CLEAR, AlertKind.AVIATION_CLEAR}:
-            if self.has_recent_event(
+        if kind.is_clear:
+            # СМИ часто пересказывают прошлый отбой уже после новой тревоги
+            if not message.official and self.has_recent_event(
+                kind, within_minutes=media_fallback_cooldown_minutes, now=ref_now
+            ):
+                return True
+            hit = [v for k, v in active.items() if "region" in slugs or k in slugs or k == "region"]
+            if hit:
+                return all(event_at < since for since, _ in hit)  # отбой старше тревоги
+            return self.has_recent_event(
                 kind,
-                location_key=None,
+                location_key=None if "region" in slugs else alert.location_key,
                 within_minutes=dedup_cooldown_minutes,
                 now=ref_now,
-            ):
-                return True
+            )
 
-        # 5. Для сводок после отбоя используем расширенное окно подавления дублей между источниками
-        if kind.is_summary:
-            summary_window = max(dedup_cooldown_minutes, 120)
-            if self.has_recent_event(
-                kind,
-                location_key=None,
-                within_minutes=summary_window,
-                now=ref_now,
-            ):
+        covering = [active["region"]] if "region" in active else [active[k] for k in slugs if k in active]
+        if "region" in active or slugs <= active.keys():
+            # Режим уже объявлен для этой территории; официальный повтор допускаем через 90 минут
+            if not message.official:
                 return True
+            last_posted = max(posted for _, posted in covering)
+            return ref_now - last_posted < timedelta(minutes=max(dedup_cooldown_minutes, 90))
 
-        return False
+        # Размытый пересказ в СМИ уже действующей районной тревоги
+        if (
+            not message.official
+            and alert.location_key == "region"
+            and active
+            and self.has_recent_event(kind, within_minutes=media_fallback_cooldown_minutes, now=ref_now)
+        ):
+            return True
+
+        # Запоздавшее сообщение о тревоге, после которой уже был отбой
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(event_at) FROM recent_alert_events WHERE alert_kind IN (?, ?)"
+                " AND (? = 0 OR location_key = ?)",
+                (
+                    f"{family}_clear",
+                    "uav_clear" if family == "uav_immediate" else f"{family}_clear",
+                    1 if message.official else 0,
+                    alert.location_key,
+                ),
+            ).fetchone()
+        return bool(row[0]) and event_at < datetime.fromisoformat(row[0])
+
+    def _active_locations(self, family: str, cutoff: datetime) -> dict[str, tuple[datetime, datetime]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT location, since, posted_at FROM active_threats WHERE family = ? AND posted_at >= ?",
+                (family, cutoff.isoformat()),
+            ).fetchall()
+        return {
+            r["location"]: (datetime.fromisoformat(r["since"]), datetime.fromisoformat(r["posted_at"]))
+            for r in rows
+        }
 
     def apply_published_event(
         self,
@@ -396,6 +414,25 @@ class AlertStorage:
                         message.source_id,
                     ),
                 )
+
+            if not kind.is_summary:
+                slugs = set(alert.location_key.split("|"))
+                families = [family] + (["uav_immediate"] if kind == AlertKind.UAV_CLEAR else [])
+                for fam in families:
+                    if not kind.is_clear:
+                        for slug in slugs:
+                            self._conn.execute(
+                                "INSERT OR REPLACE INTO active_threats VALUES (?, ?, ?, ?)",
+                                (fam, slug, event_iso, posted_iso),
+                            )
+                    elif "region" in slugs:
+                        self._conn.execute("DELETE FROM active_threats WHERE family = ?", (fam,))
+                    else:
+                        # Отбой по части территории снимает и общий статус: лучше повтор, чем пропуск
+                        for slug in slugs | {"region"}:
+                            self._conn.execute(
+                                "DELETE FROM active_threats WHERE family = ? AND location = ?", (fam, slug)
+                            )
 
             # Полный отбой БПЛА снимает также непосредственную угрозу БПЛА
             if kind == AlertKind.UAV_CLEAR:

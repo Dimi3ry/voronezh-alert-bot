@@ -49,7 +49,7 @@ class AlertConfigAndCLITests(unittest.TestCase):
                 self.assertEqual(settings.geo_scope, "city")
                 self.assertEqual(settings.max_item_age_minutes, 90)
                 self.assertFalse(settings.include_source)
-                self.assertFalse(settings.include_time)
+                self.assertTrue(settings.include_time)
 
     def test_format_alert_post_hides_source_and_time_by_default(self) -> None:
         cand = AlertCandidate(
